@@ -1,0 +1,5 @@
+flask>=2.3.0
+flask-cors>=4.0.0
+google-genai>=1.0.0  # 👈 必须是这个新库，不是 google-generativeai
+requests>=2.28.0  # 用于 find_proxy.py 和测试脚本
+yt-dlp>=2024.0.0  # 用于 Bilibili 视频字幕提取

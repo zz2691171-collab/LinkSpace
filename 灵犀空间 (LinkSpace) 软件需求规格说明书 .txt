@@ -1,0 +1,170 @@
+
+________________________________________
+灵犀空间 (LinkSpace) 软件需求规格说明书 (SRS)
+版本号：3.0 (Final MVP)
+适用对象：Cursor / Windsurf AI 编程助手
+核心目标：打造一个以“资料为本”的智能知识库，具备跨项目资源复用能力，以及高度结构化的创意生成工坊。
+________________________________________
+1. 核心页面架构 (Page Architecture)
+1.1 布局概览
+•	技术栈：Vite + React + TypeScript + Tailwind + Zustand + Framer Motion。
+•	工作台 (Workspace)：依旧保持三栏响应式布局。
+o	左栏：资料库 (Source Manager) - 新增跨项目导入。
+o	中栏：灵犀对话 (Chat) - 核心 RAG。
+o	右栏：创作工坊 (Studio) - 重构为功能网格。
+________________________________________
+2. 左栏：资料库 (Source Panel) 深度升级
+2.1 核心功能
+1.	基础导入：拖拽 WORD/TXT/MD，输入 B站，网址 链接。
+2.	（新增）跨项目引用 (Import from History)
+o	需求：用户正在做“量子力学”笔记，想复用之前在“物理大作业”笔记里上传过的 PDF。
+o	交互：
+	点击顶部“+ 导入”按钮，下拉菜单选择“从历史库导入”。
+	弹出模态框 (Dialog)，展示其他所有 Notebook 的列表。
+	点击某个 Notebook，展开显示其包含的文件列表。
+	勾选需要的文件，点击“确认”。
+o	底层运行逻辑：
+	读取 Zustand Store 中的 notebooks 数组。
+	过滤掉当前 activeNotebook。
+	用户确认后，深拷贝 (Deep Clone) 选中的 SourceDocument 对象。
+	将拷贝后的对象 push 到当前 Notebook 的 sources 数组中。
+	注意：必须是拷贝，而不是引用。防止用户在当前项目中删除文件影响到原项目。
+2.2 数据结构更新
+code TypeScript
+downloadcontent_copy
+expand_less
+    // 资料源对象
+interface SourceDocument {
+  id: string;        // UUID
+  title: string;     // 文件名
+  type: 'pdf' | 'bili' | 'txt';
+  content: string;   // 解析后的纯文本 (RAG的核心)
+  origin?: string;   // 可选：记录来源笔记本名称 (用于UI显示 "来自: 物理大作业")
+  isSelected: boolean; // 是否参与当前对话
+}
+  
+________________________________________
+3. 右栏：创作工坊 (Studio Panel) 深度升级
+3.1 布局逻辑：功能网格 (App Grid)
+不再是顶部按钮+下方内容，而是采用**“应用抽屉”**模式。
+•	默认视图 (Home)：
+o	展示 2x3 或 3x3 网格卡片。
+o	包含功能：思维导图、闪念卡片、多维辩论、金句海报、智能测验、全篇摘要。
+•	应用视图 (Detail)：
+o	点击任意卡片，该面板平滑过渡（Framer Motion AnimatePresence）进入详情页。
+o	顶部左侧显示“< 返回”按钮。
+________________________________________
+3.2 六大功能详解与底层逻辑
+1. 🧠 思维导图 (Mind Map)
+•	功能：可视化知识结构。
+•	底层运行逻辑：
+1.	Prompt：发送所有选中资料的文本，指令：“请总结核心概念，返回 React Flow 兼容的 JSON 格式，包含 nodes (id, label) 和 edges (source, target)。”
+2.	解析：前端接收 JSON。
+3.	渲染：使用 React Flow 库渲染。
+4.	持久化：保存到 notebook.artifacts.mindMap。
+•	细节：
+1.	支持滚轮缩放、拖拽画布。
+2.	无需支持复杂的节点编辑，只读展示即可。
+2. 🎴 闪念卡片 (Flashcards)
+•	功能：抽认卡学习模式。
+•	底层运行逻辑：
+1.	Prompt：指令：“请基于资料提取 8 个核心考点，返回 JSON 数组：[{ front: '问题', back: '简短答案' }]。”
+2.	渲染：
+	前端渲染一个卡片容器。
+	使用 CSS   使用 CSS `transform: rotate`transform: rotateY(180deg) 和 preserve-3d 实现翻转。
+	底部提供“上一张/下一张”切换按钮。
+•	细节：正面使用深色背景（提问），背面使用浅色背景（回答），视觉反差要大。
+3. ⚖️ 多维辩论 (AI Debate)
+•	功能：正反观点对抗。
+•	底层运行逻辑：
+1.	Prompt：指令：“请识别资料中的争议点或核心议题，生成正方观点 (Pro) 和反方观点 (Con)，返回 JSON：{ topic: '主题', pro: ['论点1', '论点2'], con: ['论点1', '论点2'] }。”
+2.	渲染：
+	左右分栏布局。
+	左侧（蓝）：正方列表；右侧（红）：反方列表。
+	中间显示 VS 图标。
+4. 📝 智能测验 (Quiz) —— (新增)
+•	功能：自测掌握程度。
+•	底层运行逻辑：
+1.	Prompt：指令：“请生成 5 道单选题，返回 JSON：[{ question: '', options: ['A', 'B', 'C', 'D'], answer: 0 }]（answer为索引）。”
+2.	交互状态机：
+	idle: 显示题目和选项。
+	selected: 用户点击某个选项。
+	result: 判断正误。绿色高亮正确选项，若选错红色高亮错误选项。
+3.	反馈：底部显示“正确率：3/5”。
+5. 📄 全篇摘要 (Summary) —— (新增)
+•	功能：快速获取文档精华。
+•	底层运行逻辑：
+1.	Prompt：指令：“请用结构化的 Markdown 总结资料内容，包含：【核心论点】、【关键数据】、【结论】。”
+2.	渲染：标准的 Markdown 渲染器 (react-markdown)。
+3.	功能：顶部提供“复制内容”按钮。
+6. 🖼️ 金句海报 (Share Poster)
+6. 🖼️ 金句海报 (分享海报)
+•	功能：生成社交分享图片。
+•	底层运行逻辑：
+1.	数据源：获取当前的“全篇摘要”或用户手动选中的一段话。
+2.	DOM 构造：
+	在屏幕可视区域外（Off-screen）渲染一个 div。
+	样式：宽 375px，高自适应，渐变背景，包含 Logo、水印、日历样式的时间、以及核心文字。
+3.	生成图片：
+	调用 html2canvas(element) 将该 DOM 转为 Canvas。
+	转换 Canvas 为 Base64/Blob，触发浏览器下载 LinkSpace_Share.png。
+________________________________________
+4. 全局数据结构 (Global Data Schema)
+这是项目的“脊柱”，请 Cursor 严格按照此结构定义 Zustand Store。
+code TypeScript
+downloadcontent_copy
+expand_less
+    interface Notebook {
+  id: string;
+  title: string;
+  createdAt: number;
+  
+  // 1. 资料层
+  sources: SourceDocument[]; 
+  
+  // 2. 对话层
+  chatHistory: ChatMessage[];
+
+  // 3. 创作层 (Artifacts - 持久化缓存)
+  // 任何功能生成过一次后，结果存入这里。
+  // 再次进入该功能时，先检查这里有没有数据，有则直接渲染，无则调用API。
+  artifacts: {
+    mindMap?: { nodes: any[]; edges: any[] };  // React Flow Data
+    flashcards?: { front: string; back: string }[]; // Flashcard Data
+    debate?: { topic: string; pro: string[]; con: string[] }; // Debate Data
+    quiz?: { question: string; options: string[]; answer: number }[]; // Quiz Data
+    summary?: string; // Markdown String
+  };
+}
+
+interface AppState {
+  notebooks: Notebook[];
+  activeNotebookId: string | null;
+  // Actions...
+  importSourceFromHistory: (targetNotebookId: string, sourceId: string) => void;
+}
+  
+________________________________________
+5. 给 Cursor 的具体开发指令 (Step-by-Step)
+为了保证代码质量，建议分批次将以下 Prompt 发送给 Cursor：
+指令 1：重构左侧资料库
+"Refactor the SourcePanel. Add a new button 'Import from History'. When clicked, open a Dialog showing a list of other notebooks. Upon selection, allow the user to pick sources and deep copy them into the current notebook's sources state. Update the SourceDocument interface to allow an optional origin field."
+重构源面板。添加一个新按钮“从历史导入”。点击后，打开一个对话框显示其他笔记本的列表。选择后，允许用户选择源并执行深度复制。
+指令 2：重构右侧创作工坊布局
+"Refactor the StudioPanel. Instead of a list, create a Grid Dashboard (2 columns, 3 rows) showing cards for: Mind Map, Flashcards, Debate, Quiz, Summary, Poster.
+重构 StudioPanel。不要使用列表，创建一个网格仪表板（2 列，3 行），展示以下卡片的界面：思维导图、闪卡、辩论、测验、摘要、海报。
+Clicking a card should transition the view (using Framer Motion) to that specific feature's detail view. Add a 'Back' button in the detail view to return to the grid."
+点击卡片应使用 Framer Motion 切换到该特定功能的详细视图。
+指令 3：实现 JSON 驱动的功能 (导图/卡片/测验)
+"Implement the backend logic for Studio features. Create a general function generateArtifact(type: string) that calls the AI API.
+Crucial: System Prompt must enforce strict JSON output for Mind Map, Flashcards, Debate, and Quiz.
+For the 'Quiz' feature, render the JSON as an interactive multiple-choice component with immediate feedback (Green/Red)."
+对于"测验"功能，将 JSON 渲染为交互式选择题组件，并提供即时反馈（绿色/红色）。
+指令 4：实现海报生成
+"Implement the 'Share Poster' feature. Create a hidden component styled like a beautiful social media card (gradient background, quote style). Use 
+实现"分享海报"功能。创建一个隐藏的组件，样式像一张精美的社交媒体卡片（渐变背景，引文框等）。html2canvas to capture this component and trigger a download when the user clicks 'Generate Image'."
+html2canvas 用于捕获此组件，并在用户点击“生成图片”时触发下载。
+________________________________________
+最终确认：
+这份文档已经是一个完整的工业级 MVP 方案。它不仅包含了视觉上的炫酷（3D翻转、海报），还解决了实际使用中的痛点（资料复用），并且每一个功能都有明确的“输入-处理-输出”逻辑。你可以立即开始开发！
+

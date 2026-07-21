@@ -1,0 +1,162 @@
+________________________________________
+模块技术规格书：数据摄入与资料库管理 (Source Ingestion Spec)
+模块名称：Source Panel (资料库)
+核心职责：负责所有外部知识的获取、清洗、存储以及向对话引擎提供上下文。
+开发原则：Client-side First（尽量在前端处理），Serverless Proxy（跨域/密钥保护），Deep Grounding（确保所有对话有源可循）。
+________________________________________
+1. 核心数据模型 (Data Model)
+这是资料库的底层骨架，所有来源最终都会被标准化为这个格式。
+code TypeScript
+downloadcontent_copy
+expand_less
+    /**
+ * 标准化资料源接口
+ * 无论来源是Word、网页还是B站，最终都转化为纯文本存入这里
+ */
+interface SourceDocument {
+  id: string;           // UUID (例如: "550e8400-e29b...")
+  title: string;        // 显示标题 (例如: "量子力学入门.docx")
+  type: 'word' | 'markdown' | 'text' | 'bili' | 'web'; 
+  content: string;      // 【关键】清洗后的纯文本内容
+  meta?: {
+    url?: string;       // 原始链接 (针对 Web/Bili)
+    author?: string;    // (可选) 作者
+    originNotebook?: string; // (可选) 如果是从历史项目导入，记录来源项目名
+  };
+  isSelected: boolean;  // 状态：是否勾选 (决定是否进入 RAG 上下文)
+  createdAt: number;    // 时间戳
+}
+  
+________________________________________
+2. 数据摄入流水线 (Ingestion Pipelines)
+2.1 本地文件导入 (Word, Markdown, Txt)
+技术栈：
+•	Word (.docx): 使用 mammoth.js (轻量、专注提取文本，不搞复杂的样式渲染)。
+•	Markdown/Txt: 原生 Web API FileReader。
+运行逻辑：
+1.	触发：用户拖拽文件或点击上传 -> 获取 File 对象。
+2.	路由判断：
+o	如果是 .txt 或 .md -> 使用 reader.readAsText() 直接读取字符串。
+o	如果是 .docx -> 调用 mammoth.extractRawText({ arrayBuffer: fileBuffer })。
+3.	清洗：去除多余的空行、制表符，确保文本紧凑。
+4.	存储：生成 SourceDocument 对象，存入 Zustand Store。
+Cursor 开发提示：
+"Implement a file uploader using react-dropzone. Use mammoth.js to parse .docx files into raw text client-side. For .md and .txt, use standard FileReader. Store the result in the sources array."
+使用 react-dropzone 实现文件上传器。使用 mammoth.js 在客户端将.docx 文件解析为原始文本。对于.md 和.txt 文件，使用标准的 FileReader。将结果存储在 sources 数组中。
+________________________________________
+2.2 在线视频导入 (Bilibili)
+技术栈：
+•	前端：正则校验 URL。
+•	后端 (Serverless)：/api/parse-bilibili (Node.js)。
+后端 (无服务器)：/api/parse-bilibili (Node.js)。
+•	策略：优先获取字幕 (CC)，若无字幕则获取“简介+置顶评论”。
+运行逻辑：
+1.	触发：用户输入 URL (如 bilibili.com/video/BV1xx...)。
+2.	API 转发：前端将 URL 发送给 Next.js/Vercel API 路由。
+3.	后端处理：
+o	解析 BV 号。
+o	调用 Bilibili API (或者使用 bilibili-api-python 的简易封装) 获取 cid (弹幕/字幕ID)。
+调用 Bilibili API (或者使用 bilibili-api-python 的简易封装) 获取 cid (弹幕/字幕 ID)。
+o	请求字幕文件 (.json 或 .xml)。
+o	清洗：将带时间轴的字幕合并为纯文本段落。
+o	容错：如果获取字幕失败，返回 video_info.desc (简介) 作为 content。
+4.	返回：前端接收纯文本，创建 SourceDocument。
+Cursor 开发提示 (MVP简化版)：
+"Create an API route /api/parse-bilibili. It should accept a URL. For the MVP demo, if the URL is valid, use a predefined mock function to return a high-quality text summary representing a video transcript. (Or integrate a real subtitle fetcher if feasible)."
+创建一个 API 路由 /api/parse-bilibili。它应该接受一个 URL。对于 MVP 演示，如果 URL 有效，使用预定义的模拟函数来返回一个高质量的文字摘要，代表视频字幕。（或者如果可行，集成一个真实的字幕获取器）。
+________________________________________
+2.3 网页链接导入 (Web URL)
+技术栈：
+•	后端 (Serverless)：/api/parse-web。
+后端 (无服务器)：/api/parse-web。
+•	库：cheerio (DOM解析), node-fetch。
+库：cheerio (DOM 解析), node-fetch。
+运行逻辑：
+1.	触发：用户输入普通网页链接。
+2.	后端处理：
+o	fetch(url) 获取 HTML 字符串。
+o	使用 cheerio.load(html)。
+o	提取策略：移除 <script>, <style>, <nav>, <footer> 等标签。
+o	提取 body 或 article 中的主要 p 标签文本。
+3.	返回：清洗后的正文内容。
+________________________________________
+2.4 跨项目引用 (Import from History)
+2.4 跨项目引用 (从历史中导入)
+场景：从“项目A”中复用资料到“项目B”。
+技术栈：Zustand Store Selector。
+运行逻辑：
+1.	读取：访问 Zustand 全局状态 useStore.getState().notebooks。
+2.	展示：弹窗列出除当前 ID 外的所有 Notebook。
+3.	选择：用户展开某个 Notebook，勾选其中的 Source。
+4.	深拷贝 (Deep Clone) —— 关键步骤：
+o	为了防止“修改A影响B”，必须创建一个全新的对象副本。
+o	使用 JSON.parse(JSON.stringify(selectedSource)) 或 structuredClone(selectedSource)。
+o	为新副本生成一个新的 id (UUID)。
+o	将新对象的 origin 字段标记为原项目名 (用于 UI 展示：来自 "历史项目"）。
+5.	写入：将副本 push 进当前 Notebook 的 sources 数组。
+________________________________________
+3. RAG 衔接机制：如何让 AI 读取这些信息？
+这是资料库与对话引擎交互的核心桥梁。
+3.1 动态上下文构建 (Dynamic Context Construction)
+当用户在对话框发送问题时，系统不会把所有文件都发给 AI，而是执行以下逻辑：
+步骤 1：过滤 (Filter)
+•	遍历当前 Notebook 的 sources 数组。
+•	提取所有 isSelected === true 的文件。
+•	逻辑：如果用户没勾选任何文件，提示用户“请先在左侧勾选资料”。
+步骤 2：拼接 (Concatenation)
+•	将所有选中文件的 content 拼接成一个巨大的字符串。
+•	格式化模板：
+code Text  文本
+downloadcontent_copy
+expand_less
+    <Source id="1" title="文件名A">
+...文件A的纯文本内容...
+</Source>
+<Source id="2" title="文件名B">
+...文件B的纯文本内容...
+</Source>
+  
+这种 XML 风格的包裹有助于 AI 区分不同来源，从而在回答时生成准确的 [1] [2] 引用。
+步骤 3：截断 (Truncation) —— 性能保护
+•	计算拼接后的总 Token 数。
+•	如果使用智谱 GLM-4-Flash (128k context) 或 Long (1M context)，通常不需要太激进的截断。
+•	兜底策略：如果超出限制，优先保留最新的文件或截取每个文件的前 20,000 字。
+步骤 4：系统提示词注入 (System Prompt Injection)
+•	最终发送给 API 的 payload 结构：
+code JSON
+downloadcontent_copy
+expand_less
+    {
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是一个智能助手。请严格根据以下 <Context> 中的内容回答问题。在回答中引用来源时，请使用 [source_id] 的格式。上下文内容：\n" + CONTEXT_STRING
+    },
+    {
+      "role": "user",
+      "content": "用户的问题..."
+    }
+  ]
+}
+  
+________________________________________
+4. 开发检查清单 (Dev Checklist)
+为了确保功能稳定，请按此顺序实现：
+ 
+基础架构：定义 SourceDocument 接口。
+ 
+Word 解析器：引入 mammoth.js，测试 .docx 转纯文本是否成功。
+ 
+状态管理：Zustand 中实现 addSource, toggleSourceSelection, deleteSource。
+状态管理：在 Zustand 中实现 addSource, toggleSourceSelection, deleteSource。
+ 
+跨项目逻辑：实现 importSourceFromHistory Action (确保是 Deep Clone)。
+ 
+RAG 拼接：编写一个工具函数 buildContextFromSources(sources)，验证拼接后的字符串格式是否符合 XML 包裹要求。
+ 
+Mock API：先写死 B站/网页导入的返回结果，确保 UI 流程跑通，最后再接入真实爬虫/API。
+________________________________________
+给 Cursor 的一句话总结：
+"This module is responsible for turning heterogeneous data (Word, Web, Bili) into a unified plain text format stored in Zustand, and selecting subsets of this text to inject into the LLM's system prompt for grounded Q&A."
+该模块负责将异构数据（Word、Web、Bili）转换为统一纯文本格式并存储在 Zustand 中，并选择该文本的子集注入 LLM 的系统提示中，以实现基于事实的问答。
+
